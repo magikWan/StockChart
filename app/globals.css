@@ -133,7 +133,14 @@ h1 { font-size: clamp(42px, 6vw, 76px); letter-spacing: -.045em; line-height: .9
 .chart-wrap { padding: 12px 22px 2px 28px; }
 .chart-wrap svg { width: 100%; height: auto; max-height: 430px; overflow: visible; }
 .grid-line { stroke: #233029; stroke-width: 1; stroke-dasharray: 3 7; }
-.axis-label { fill: #64736b; font-size: 11px; font-family: Consolas, monospace; }
+.axis-line { stroke: #fff; stroke-width: 1.25; opacity: .92; }
+.axis-label {
+  fill: #fff;
+  font-size: 13px;
+  font-family: Consolas, monospace;
+  font-weight: 700;
+  letter-spacing: .02em;
+}
 .stats {
   display: grid;
   grid-template-columns: repeat(4, 1fr);

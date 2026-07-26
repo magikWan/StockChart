@@ -73,6 +73,8 @@ function Chart({ data, range }: { data: StockData; range: string }) {
             <text x={width - pad.right + 14} y={y(tick) + 4} className="axis-label">{money(tick, data.currency)}</text>
           </g>
         ))}
+        <line x1={pad.left} x2={width - pad.right} y1={height - pad.bottom} y2={height - pad.bottom} className="axis-line" />
+        <line x1={width - pad.right} x2={width - pad.right} y1={pad.top} y2={height - pad.bottom} className="axis-line" />
         <path d={area} fill="url(#chart-fill)" />
         <path d={path} fill="none" stroke={color} strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />
         <circle cx={x(data.points.length - 1)} cy={y(values.at(-1)!)} r="5" fill={color} stroke="#101614" strokeWidth="3" />
