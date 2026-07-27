@@ -158,9 +158,12 @@ export async function GET(request: NextRequest) {
   }
 
   try {
-    const [result, latestResult] = await Promise.all([
-      fetchChart(symbol, range),
+    const resultRequest = fetchChart(symbol, range);
+    const historyRequest = range === "max" ? resultRequest : fetchChart(symbol, "max");
+    const [result, latestResult, historyResult] = await Promise.all([
+      resultRequest,
       fetchChart(symbol, "1d"),
+      historyRequest,
     ]);
     const timestamps: number[] = result.timestamp || [];
     const closes: Array<number | null> = result.indicators?.quote?.[0]?.close || [];
@@ -187,7 +190,7 @@ export async function GET(request: NextRequest) {
     }
     const currentDailyBar = latestDailyBar(latestResult);
     if (!currentDailyBar) throw new Error("The latest daily prices are unavailable.");
-    const averageBars = mergeLatestBar(dailyBars(result), currentDailyBar);
+    const averageBars = mergeLatestBar(dailyBars(historyResult), currentDailyBar);
     const averageSeries = movingAverageSeries(averageBars);
     let chartPoints: ChartPoint[];
     if (range === "10y" || range === "max") {
