@@ -2,16 +2,53 @@ import { NextRequest, NextResponse } from "next/server";
 
 const allowedRanges = new Set(["1d", "5d", "14d", "21d", "1mo", "2mo", "3mo", "4mo", "6mo", "9mo", "ytd", "1y", "2y", "3y", "5y", "10y", "max"]);
 
+const targetPointCounts: Record<string, number> = {
+  "14d": 600,
+  "21d": 750,
+  "1mo": 900,
+  "2mo": 1350,
+  "3mo": 1688,
+  "4mo": 2025,
+  "6mo": 2532,
+  "9mo": 3165,
+  "ytd": 3200,
+  "1y": 3798,
+  "2y": 4200,
+  "3y": 4400,
+  "5y": 4800,
+  "10y": 5200,
+  "max": 6000,
+};
+
 function yahooParams(range: string) {
   if (range === "1d") return { range: "1d", interval: "5m" };
   if (range === "5d") return { range: "5d", interval: "5m" };
+  if (range === "1mo") return { range: "1mo", interval: "5m" };
+  if (["3mo", "6mo", "ytd", "1y"].includes(range)) return { range, interval: "1h" };
+  if (["2y", "3y", "5y", "10y"].includes(range)) return { range, interval: "1d" };
   if (["14d", "21d", "2mo", "4mo", "9mo", "10y"].includes(range)) {
     const days: Record<string, number> = { "14d": 14, "21d": 21, "2mo": 61, "4mo": 122, "9mo": 274, "10y": 3653 };
     const period2 = Math.floor(Date.now() / 1000);
-    return { period1: String(period2 - days[range] * 86400), period2: String(period2), interval: range === "10y" ? "1wk" : "1d" };
+    const interval = ["14d", "21d"].includes(range) ? "5m" : "1h";
+    return { period1: String(period2 - days[range] * 86400), period2: String(period2), interval };
   }
-  const interval = ["5y", "max"].includes(range) ? "1wk" : ["2y", "3y"].includes(range) ? "1d" : "1d";
-  return { range, interval };
+  return { range, interval: "1wk" };
+}
+
+function resamplePoints(points: Array<{ t: number; close: number }>, target: number) {
+  if (points.length === target) return points;
+  return Array.from({ length: target }, (_, index) => {
+    const position = (index * (points.length - 1)) / (target - 1);
+    const leftIndex = Math.floor(position);
+    const rightIndex = Math.min(Math.ceil(position), points.length - 1);
+    const mix = position - leftIndex;
+    const left = points[leftIndex];
+    const right = points[rightIndex];
+    return {
+      t: Math.round(left.t + (right.t - left.t) * mix),
+      close: left.close + (right.close - left.close) * mix,
+    };
+  });
 }
 
 async function fetchChart(symbol: string, range: string) {
@@ -63,13 +100,16 @@ export async function GET(request: NextRequest) {
         points.push(latestPoint);
       }
     }
+    const chartPoints = targetPointCounts[range]
+      ? resamplePoints(points, targetPointCounts[range])
+      : points;
     const meta = result.meta || {};
     return NextResponse.json({
       symbol: meta.symbol || symbol,
       name: meta.longName || meta.shortName || `${symbol} market price`,
       currency: meta.currency || "USD",
       exchange: meta.fullExchangeName || meta.exchangeName || "MARKET",
-      points,
+      points: chartPoints,
       live: true,
     });
   } catch (error) {
