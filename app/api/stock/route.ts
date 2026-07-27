@@ -56,12 +56,24 @@ function resamplePoints(points: ChartPoint[], target: number) {
 function dailyBars(result: any): DailyBar[] {
   const timestamps: number[] = result.timestamp || [];
   const quote = result.indicators?.quote?.[0] || {};
-  return timestamps.flatMap((t, index) => {
+  const samples = timestamps.flatMap((t, index) => {
     const values = [quote.open?.[index], quote.high?.[index], quote.low?.[index], quote.close?.[index]];
     if (!values.every((value) => typeof value === "number" && Number.isFinite(value))) return [];
     const [open, high, low, close] = values as number[];
-    const ordered = [...values].sort((a, b) => a - b) as number[];
-    return [{ t, open, high, low, median: (ordered[1] + ordered[2]) / 2, close }];
+    return [{ t, open, high, low, close }];
+  });
+  const grouped = new Map<string, typeof samples>();
+  for (const sample of samples) {
+    const day = new Date(sample.t * 1000).toISOString().slice(0, 10);
+    grouped.set(day, [...(grouped.get(day) || []), sample]);
+  }
+  return [...grouped.values()].map((day) => {
+    const open = day[0].open;
+    const high = Math.max(...day.map((sample) => sample.high));
+    const low = Math.min(...day.map((sample) => sample.low));
+    const close = day.at(-1)!.close;
+    const ordered = [open, high, low, close].sort((a, b) => a - b);
+    return { t: day.at(-1)!.t, open, high, low, median: (ordered[1] + ordered[2]) / 2, close };
   });
 }
 
@@ -105,8 +117,8 @@ function movingAverageSeries(bars: DailyBar[]) {
     if (index >= 200) sum200 -= bars[index - 200].close;
     return {
       t: bar.t,
-      ma50: index >= 49 ? sum50 / 50 : undefined,
-      ma200: index >= 199 ? sum200 / 200 : undefined,
+      ma50: sum50 / Math.min(index + 1, 50),
+      ma200: sum200 / Math.min(index + 1, 200),
     };
   });
 }
@@ -146,10 +158,9 @@ export async function GET(request: NextRequest) {
   }
 
   try {
-    const [result, latestResult, averageResult] = await Promise.all([
+    const [result, latestResult] = await Promise.all([
       fetchChart(symbol, range),
       fetchChart(symbol, "1d"),
-      range === "max" ? fetchChart(symbol, "max") : fetchChart(symbol, "10y"),
     ]);
     const timestamps: number[] = result.timestamp || [];
     const closes: Array<number | null> = result.indicators?.quote?.[0]?.close || [];
@@ -176,7 +187,7 @@ export async function GET(request: NextRequest) {
     }
     const currentDailyBar = latestDailyBar(latestResult);
     if (!currentDailyBar) throw new Error("The latest daily prices are unavailable.");
-    const averageBars = mergeLatestBar(dailyBars(averageResult), currentDailyBar);
+    const averageBars = mergeLatestBar(dailyBars(result), currentDailyBar);
     const averageSeries = movingAverageSeries(averageBars);
     let chartPoints: ChartPoint[];
     if (range === "10y" || range === "max") {
