@@ -61,6 +61,16 @@ function Chart({ data, range }: { data: StockData; range: string }) {
     .join(" ");
   const ma50Path = averagePath("ma50");
   const ma200Path = averagePath("ma200");
+  const overlapTolerance = ((high - low) / (height - pad.top - pad.bottom)) * 1.25;
+  const overlapPath = data.points
+    .map((point, index) => ({ point, index }))
+    .filter(({ point }) =>
+      typeof point.ma50 === "number" &&
+      typeof point.ma200 === "number" &&
+      Math.abs(point.ma50 - point.ma200) <= overlapTolerance
+    )
+    .map(({ point, index }) => `M ${x(index).toFixed(1)} ${y((point.ma50! + point.ma200!) / 2).toFixed(1)} l 0.01 0`)
+    .join(" ");
   const area = `${path} L ${x(data.points.length - 1)} ${height - pad.bottom} L ${x(0)} ${height - pad.bottom} Z`;
   const positive = values.at(-1)! >= values[0];
   const color = positive ? "#29d391" : "#ff6474";
@@ -73,6 +83,7 @@ function Chart({ data, range }: { data: StockData; range: string }) {
         <span className="price-key">PRICE</span>
         <span className="ma50-key">50 DAY MA</span>
         <span className="ma200-key">200 DAY MA</span>
+        <span className="overlap-key">MA OVERLAP</span>
       </div>
       <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`${data.symbol} chart with ${data.points.length} price points`}>
         <defs>
@@ -93,6 +104,7 @@ function Chart({ data, range }: { data: StockData; range: string }) {
         <path d={path} fill="none" stroke={color} strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />
         {ma50Path && <path d={ma50Path} fill="none" stroke="#ffbd59" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />}
         {ma200Path && <path d={ma200Path} fill="none" stroke="#5aa7ff" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />}
+        {overlapPath && <path d={overlapPath} fill="none" stroke="#b76cff" strokeWidth="4.2" strokeLinecap="round" />}
         <circle cx={x(data.points.length - 1)} cy={y(values.at(-1)!)} r="5" fill={color} stroke="#101614" strokeWidth="3" />
         {xIndices.map((index) => (
           <text key={index} x={x(index)} y={height - 12} textAnchor={index === 0 ? "start" : index === data.points.length - 1 ? "end" : "middle"} className="axis-label">

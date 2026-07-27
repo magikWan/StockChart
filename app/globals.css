@@ -152,6 +152,7 @@ h1 { font-size: clamp(42px, 6vw, 76px); letter-spacing: -.045em; line-height: .9
 }
 .chart-legend .ma50-key::before { background: #ffbd59; }
 .chart-legend .ma200-key::before { background: #5aa7ff; }
+.chart-legend .overlap-key::before { background: #b76cff; }
 .grid-line { stroke: #233029; stroke-width: 1; stroke-dasharray: 3 7; }
 .axis-line { stroke: #fff; stroke-width: 1.25; opacity: .92; }
 .axis-label {
