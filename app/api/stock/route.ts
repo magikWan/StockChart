@@ -13,21 +13,20 @@ const targetPointCounts: Record<string, number> = {
   "9mo": 3165,
   "ytd": 3200,
   "1y": 3798,
-  "2y": 4200,
-  "3y": 4400,
-  "5y": 4800,
-  "10y": 5200,
-  "max": 6000,
+  "2y": 5690,
+  "3y": 7120,
+  "5y": 9490,
 };
 
 function yahooParams(range: string) {
   if (range === "1d") return { range: "1d", interval: "5m" };
   if (range === "5d") return { range: "5d", interval: "5m" };
   if (range === "1mo") return { range: "1mo", interval: "5m" };
+  if (range === "max") return { period1: "0", period2: String(Math.floor(Date.now() / 1000)), interval: "1d" };
   if (["3mo", "6mo", "ytd", "1y"].includes(range)) return { range, interval: "1h" };
   if (["2y", "3y", "5y", "10y"].includes(range)) return { range, interval: "1d" };
-  if (["14d", "21d", "2mo", "4mo", "9mo", "10y"].includes(range)) {
-    const days: Record<string, number> = { "14d": 14, "21d": 21, "2mo": 61, "4mo": 122, "9mo": 274, "10y": 3653 };
+  if (["14d", "21d", "2mo", "4mo", "9mo"].includes(range)) {
+    const days: Record<string, number> = { "14d": 14, "21d": 21, "2mo": 61, "4mo": 122, "9mo": 274 };
     const period2 = Math.floor(Date.now() / 1000);
     const interval = ["14d", "21d"].includes(range) ? "5m" : "1h";
     return { period1: String(period2 - days[range] * 86400), period2: String(period2), interval };
@@ -35,7 +34,10 @@ function yahooParams(range: string) {
   return { range, interval: "1wk" };
 }
 
-function resamplePoints(points: Array<{ t: number; close: number }>, target: number) {
+type ChartPoint = { t: number; close: number; ma50?: number; ma200?: number };
+type DailyBar = { t: number; open: number; high: number; low: number; median: number; close: number };
+
+function resamplePoints(points: ChartPoint[], target: number) {
   if (points.length === target) return points;
   return Array.from({ length: target }, (_, index) => {
     const position = (index * (points.length - 1)) / (target - 1);
@@ -48,6 +50,75 @@ function resamplePoints(points: Array<{ t: number; close: number }>, target: num
       t: Math.round(left.t + (right.t - left.t) * mix),
       close: left.close + (right.close - left.close) * mix,
     };
+  });
+}
+
+function dailyBars(result: any): DailyBar[] {
+  const timestamps: number[] = result.timestamp || [];
+  const quote = result.indicators?.quote?.[0] || {};
+  return timestamps.flatMap((t, index) => {
+    const values = [quote.open?.[index], quote.high?.[index], quote.low?.[index], quote.close?.[index]];
+    if (!values.every((value) => typeof value === "number" && Number.isFinite(value))) return [];
+    const [open, high, low, close] = values as number[];
+    const ordered = [...values].sort((a, b) => a - b) as number[];
+    return [{ t, open, high, low, median: (ordered[1] + ordered[2]) / 2, close }];
+  });
+}
+
+function latestDailyBar(result: any): DailyBar | null {
+  const timestamps: number[] = result.timestamp || [];
+  const quote = result.indicators?.quote?.[0] || {};
+  const samples = timestamps.flatMap((t, index) => {
+    const open = quote.open?.[index];
+    const high = quote.high?.[index];
+    const low = quote.low?.[index];
+    const close = quote.close?.[index];
+    return [open, high, low, close].every((value) => typeof value === "number" && Number.isFinite(value))
+      ? [{ t, open, high, low, close }]
+      : [];
+  });
+  if (!samples.length) return null;
+  const open = samples[0].open;
+  const high = Math.max(...samples.map((sample) => sample.high));
+  const low = Math.min(...samples.map((sample) => sample.low));
+  const close = samples.at(-1)!.close;
+  const ordered = [open, high, low, close].sort((a, b) => a - b);
+  return { t: samples.at(-1)!.t, open, high, low, median: (ordered[1] + ordered[2]) / 2, close };
+}
+
+function mergeLatestBar(bars: DailyBar[], latest: DailyBar) {
+  const merged = [...bars];
+  const last = merged.at(-1);
+  const sameDay = last && new Date(last.t * 1000).toISOString().slice(0, 10) === new Date(latest.t * 1000).toISOString().slice(0, 10);
+  if (sameDay) merged[merged.length - 1] = latest;
+  else if (!last || latest.t > last.t) merged.push(latest);
+  return merged;
+}
+
+function movingAverageSeries(bars: DailyBar[]) {
+  let sum50 = 0;
+  let sum200 = 0;
+  return bars.map((bar, index) => {
+    sum50 += bar.close;
+    sum200 += bar.close;
+    if (index >= 50) sum50 -= bars[index - 50].close;
+    if (index >= 200) sum200 -= bars[index - 200].close;
+    return {
+      t: bar.t,
+      ma50: index >= 49 ? sum50 / 50 : undefined,
+      ma200: index >= 199 ? sum200 / 200 : undefined,
+    };
+  });
+}
+
+function addMovingAverages(points: ChartPoint[], series: ReturnType<typeof movingAverageSeries>) {
+  let seriesIndex = 0;
+  return points.map((point) => {
+    while (seriesIndex + 1 < series.length && series[seriesIndex + 1].t <= point.t) seriesIndex += 1;
+    const average = series[seriesIndex];
+    return average && average.t <= point.t
+      ? { ...point, ma50: average.ma50, ma200: average.ma200 }
+      : point;
   });
 }
 
@@ -75,11 +146,14 @@ export async function GET(request: NextRequest) {
   }
 
   try {
-    const result = await fetchChart(symbol, range);
-    const latestResult = range === "1d" ? result : await fetchChart(symbol, "1d");
+    const [result, latestResult, averageResult] = await Promise.all([
+      fetchChart(symbol, range),
+      fetchChart(symbol, "1d"),
+      range === "max" ? fetchChart(symbol, "max") : fetchChart(symbol, "10y"),
+    ]);
     const timestamps: number[] = result.timestamp || [];
     const closes: Array<number | null> = result.indicators?.quote?.[0]?.close || [];
-    const points: Array<{ t: number; close: number }> = timestamps.flatMap((t, index) => {
+    const points: ChartPoint[] = timestamps.flatMap((t, index) => {
       const close = closes[index];
       return typeof close === "number" && Number.isFinite(close) ? [{ t, close }] : [];
     });
@@ -100,9 +174,26 @@ export async function GET(request: NextRequest) {
         points.push(latestPoint);
       }
     }
-    const chartPoints = targetPointCounts[range]
-      ? resamplePoints(points, targetPointCounts[range])
-      : points;
+    const currentDailyBar = latestDailyBar(latestResult);
+    if (!currentDailyBar) throw new Error("The latest daily prices are unavailable.");
+    const averageBars = mergeLatestBar(dailyBars(averageResult), currentDailyBar);
+    const averageSeries = movingAverageSeries(averageBars);
+    let chartPoints: ChartPoint[];
+    if (range === "10y" || range === "max") {
+      const bars = mergeLatestBar(dailyBars(result), currentDailyBar);
+      chartPoints = bars.flatMap((bar) => [
+        { t: bar.t, close: bar.open },
+        { t: bar.t + 1, close: bar.high },
+        { t: bar.t + 2, close: bar.low },
+        { t: bar.t + 3, close: bar.median },
+        { t: bar.t + 4, close: bar.close },
+      ]);
+    } else {
+      chartPoints = targetPointCounts[range]
+        ? resamplePoints(points, targetPointCounts[range])
+        : points;
+    }
+    chartPoints = addMovingAverages(chartPoints, averageSeries);
     const meta = result.meta || {};
     return NextResponse.json({
       symbol: meta.symbol || symbol,

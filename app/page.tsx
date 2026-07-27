@@ -2,7 +2,7 @@
 
 import { FormEvent, useEffect, useMemo, useState } from "react";
 
-type Point = { t: number; close: number };
+type Point = { t: number; close: number; ma50?: number; ma200?: number };
 type StockData = {
   symbol: string;
   name: string;
@@ -44,14 +44,23 @@ function Chart({ data, range }: { data: StockData; range: string }) {
   const height = 430;
   const pad = { top: 28, right: 78, bottom: 42, left: 10 };
   const values = data.points.map((p) => p.close);
-  const min = Math.min(...values);
-  const max = Math.max(...values);
+  const averageValues = data.points.flatMap((point) => [point.ma50, point.ma200].filter((value): value is number => typeof value === "number"));
+  const scaleValues = [...values, ...averageValues];
+  const min = Math.min(...scaleValues);
+  const max = Math.max(...scaleValues);
   const spread = Math.max(max - min, max * 0.008);
   const low = min - spread * 0.12;
   const high = max + spread * 0.12;
   const x = (i: number) => pad.left + (i / Math.max(values.length - 1, 1)) * (width - pad.left - pad.right);
   const y = (v: number) => pad.top + ((high - v) / (high - low)) * (height - pad.top - pad.bottom);
   const path = data.points.map((p, i) => `${i ? "L" : "M"} ${x(i).toFixed(1)} ${y(p.close).toFixed(1)}`).join(" ");
+  const averagePath = (key: "ma50" | "ma200") => data.points
+    .map((point, index) => ({ value: point[key], index }))
+    .filter((item): item is { value: number; index: number } => typeof item.value === "number")
+    .map((item, index) => `${index ? "L" : "M"} ${x(item.index).toFixed(1)} ${y(item.value).toFixed(1)}`)
+    .join(" ");
+  const ma50Path = averagePath("ma50");
+  const ma200Path = averagePath("ma200");
   const area = `${path} L ${x(data.points.length - 1)} ${height - pad.bottom} L ${x(0)} ${height - pad.bottom} Z`;
   const positive = values.at(-1)! >= values[0];
   const color = positive ? "#29d391" : "#ff6474";
@@ -60,6 +69,11 @@ function Chart({ data, range }: { data: StockData; range: string }) {
 
   return (
     <div className="chart-wrap" aria-label={`${data.symbol} price chart`}>
+      <div className="chart-legend" aria-label="Chart series">
+        <span className="price-key">PRICE</span>
+        <span className="ma50-key">50 DAY MA</span>
+        <span className="ma200-key">200 DAY MA</span>
+      </div>
       <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`${data.symbol} chart with ${data.points.length} price points`}>
         <defs>
           <linearGradient id="chart-fill" x1="0" y1="0" x2="0" y2="1">
@@ -77,6 +91,8 @@ function Chart({ data, range }: { data: StockData; range: string }) {
         <line x1={width - pad.right} x2={width - pad.right} y1={pad.top} y2={height - pad.bottom} className="axis-line" />
         <path d={area} fill="url(#chart-fill)" />
         <path d={path} fill="none" stroke={color} strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />
+        {ma50Path && <path d={ma50Path} fill="none" stroke="#ffbd59" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />}
+        {ma200Path && <path d={ma200Path} fill="none" stroke="#5aa7ff" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />}
         <circle cx={x(data.points.length - 1)} cy={y(values.at(-1)!)} r="5" fill={color} stroke="#101614" strokeWidth="3" />
         {xIndices.map((index) => (
           <text key={index} x={x(index)} y={height - 12} textAnchor={index === 0 ? "start" : index === data.points.length - 1 ? "end" : "middle"} className="axis-label">
