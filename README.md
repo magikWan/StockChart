@@ -22,6 +22,13 @@ ranges, high-resolution price plotting, and technical moving-average overlays.
 Requires Node.js 22.13 or newer.
 
 ```bash
+copy .env.example .env.local
+```
+
+Add your Alpaca API key ID and secret key to `.env.local`. Never commit that
+file or paste its contents into source code.
+
+```bash
 npm install
 npm run dev
 ```
@@ -34,8 +41,10 @@ Then open the local URL shown in the terminal.
 npm run build
 ```
 
-The application uses Next.js-compatible routes through vinext and retrieves
-historical market data on the server.
+The application uses Next.js-compatible routes through vinext. Its server
+retrieves 15-minute-delayed consolidated SIP history from Alpaca Basic. Chart
+points are selected from genuine market bars rather than interpolated across
+overnight, weekend, or holiday closures.
 
 ## Disclaimer
 

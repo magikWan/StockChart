@@ -10,6 +10,7 @@ type StockData = {
   exchange: string;
   points: Point[];
   live: boolean;
+  source?: string;
 };
 
 const periods = [
@@ -128,7 +129,10 @@ export default function Home() {
     setLoading(true);
     setError("");
     try {
-      const response = await fetch(`/api/stock?symbol=${encodeURIComponent(nextSymbol)}&range=${nextRange}`);
+      const response = await fetch(
+        `/api/stock?symbol=${encodeURIComponent(nextSymbol)}&range=${nextRange}`,
+        { method: "GET", headers: { Accept: "application/json" } },
+      );
       const payload = await response.json() as StockData & { error?: string };
       if (!response.ok || payload.error) throw new Error(payload.error || "Unable to load this symbol.");
       setData(payload);
@@ -202,7 +206,7 @@ export default function Home() {
             <>
               <div className="quote-head">
                 <div>
-                  <div className="eyebrow">{data.exchange} · {data.currency} {data.live ? "· LIVE SOURCE" : ""}</div>
+                  <div className="eyebrow">{data.exchange} · {data.currency} · {data.source || (data.live ? "LIVE SOURCE" : "MARKET DATA")}</div>
                   <h1>{data.symbol}</h1>
                   <p>{data.name}</p>
                 </div>

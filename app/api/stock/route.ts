@@ -3,108 +3,118 @@ import { NextRequest, NextResponse } from "next/server";
 const allowedRanges = new Set(["1d", "5d", "14d", "21d", "1mo", "2mo", "3mo", "4mo", "6mo", "9mo", "ytd", "1y", "2y", "3y", "5y", "10y", "max"]);
 
 const targetPointCounts: Record<string, number> = {
-  "14d": 600,
-  "21d": 750,
-  "1mo": 900,
-  "2mo": 1350,
-  "3mo": 1688,
-  "4mo": 2025,
-  "6mo": 2532,
-  "9mo": 3165,
-  "ytd": 3200,
-  "1y": 3798,
-  "2y": 5690,
-  "3y": 7120,
-  "5y": 9490,
+  "5d": 300, "14d": 600, "21d": 750, "1mo": 900, "2mo": 1350,
+  "3mo": 1688, "4mo": 2025, "6mo": 2532, "9mo": 3165, "ytd": 3200,
+  "1y": 3798, "2y": 5690, "3y": 7120, "5y": 9490,
 };
 
-function yahooParams(range: string) {
-  if (range === "1d") return { range: "1d", interval: "5m" };
-  if (range === "5d") return { range: "5d", interval: "5m" };
-  if (range === "1mo") return { range: "1mo", interval: "5m" };
-  if (range === "max") return { period1: "0", period2: String(Math.floor(Date.now() / 1000)), interval: "1d" };
-  if (["3mo", "6mo", "ytd", "1y"].includes(range)) return { range, interval: "1h" };
-  if (["2y", "3y", "5y", "10y"].includes(range)) return { range, interval: "1d" };
-  if (["14d", "21d", "2mo", "4mo", "9mo"].includes(range)) {
-    const days: Record<string, number> = { "14d": 14, "21d": 21, "2mo": 61, "4mo": 122, "9mo": 274 };
-    const period2 = Math.floor(Date.now() / 1000);
-    const interval = ["14d", "21d"].includes(range) ? "5m" : "1h";
-    return { period1: String(period2 - days[range] * 86400), period2: String(period2), interval };
-  }
-  return { range, interval: "1wk" };
-}
+const rangeDays: Record<string, number> = {
+  "1d": 5, "5d": 10, "14d": 14, "21d": 21, "1mo": 31, "2mo": 62,
+  "3mo": 93, "4mo": 124, "6mo": 186, "9mo": 279, "1y": 366,
+  "2y": 732, "3y": 1098, "5y": 1830, "10y": 3660,
+};
 
+type AlpacaBar = { t: string; o: number; h: number; l: number; c: number };
 type ChartPoint = { t: number; close: number; ma50?: number; ma200?: number };
 type DailyBar = { t: number; open: number; high: number; low: number; median: number; close: number };
 
-function resamplePoints(points: ChartPoint[], target: number) {
-  if (points.length === target) return points;
-  return Array.from({ length: target }, (_, index) => {
-    const position = (index * (points.length - 1)) / (target - 1);
-    const leftIndex = Math.floor(position);
-    const rightIndex = Math.min(Math.ceil(position), points.length - 1);
-    const mix = position - leftIndex;
-    const left = points[leftIndex];
-    const right = points[rightIndex];
+function credentials() {
+  const key = process.env.ALPACA_API_KEY_ID;
+  const secret = process.env.ALPACA_API_SECRET_KEY;
+  if (!key || !secret) throw new Error("Alpaca market-data credentials are not configured.");
+  return { key, secret };
+}
+
+function timeframeFor(range: string) {
+  if (["1d", "5d", "14d", "21d", "1mo"].includes(range)) return "1Min";
+  if (["2mo", "3mo", "4mo", "6mo", "9mo", "ytd", "1y"].includes(range)) return "5Min";
+  if (["2y", "3y"].includes(range)) return "15Min";
+  if (range === "5y") return "30Min";
+  return "1Day";
+}
+
+function rangeStart(range: string, end: Date) {
+  if (range === "max") return new Date("2016-01-01T00:00:00.000Z");
+  if (range === "ytd") return new Date(Date.UTC(end.getUTCFullYear(), 0, 1));
+  return new Date(end.getTime() - (rangeDays[range] || 5) * 86400000);
+}
+
+async function alpacaFetch(path: string, params: Record<string, string>) {
+  const { key, secret } = credentials();
+  const query = new URLSearchParams(params);
+  const response = await fetch(`https://data.alpaca.markets${path}?${query}`, {
+    headers: {
+      "APCA-API-KEY-ID": key,
+      "APCA-API-SECRET-KEY": secret,
+      "Accept": "application/json",
+    },
+    cache: "no-store",
+  });
+  const payload = await response.json() as any;
+  if (!response.ok) throw new Error(payload?.message || "Alpaca market data did not respond.");
+  return payload;
+}
+
+async function fetchBars(symbol: string, timeframe: string, start: Date, end: Date) {
+  const bars: AlpacaBar[] = [];
+  let pageToken = "";
+  do {
+    const payload = await alpacaFetch(`/v2/stocks/${encodeURIComponent(symbol)}/bars`, {
+      timeframe,
+      start: start.toISOString(),
+      end: end.toISOString(),
+      feed: "sip",
+      adjustment: "all",
+      sort: "asc",
+      limit: "10000",
+      ...(pageToken ? { page_token: pageToken } : {}),
+    });
+    bars.push(...(payload.bars || []));
+    pageToken = payload.next_page_token || "";
+  } while (pageToken);
+  const validBars = bars.filter((bar) => [bar.o, bar.h, bar.l, bar.c].every(Number.isFinite));
+  return timeframe === "1Day" ? validBars : validBars.filter(isRegularSession);
+}
+
+async function fetchAsset(symbol: string) {
+  const { key, secret } = credentials();
+  const response = await fetch(`https://paper-api.alpaca.markets/v2/assets/${encodeURIComponent(symbol)}`, {
+    headers: {
+      "APCA-API-KEY-ID": key,
+      "APCA-API-SECRET-KEY": secret,
+      "Accept": "application/json",
+    },
+    cache: "no-store",
+  });
+  return response.ok ? await response.json() as any : null;
+}
+
+function toTimestamp(value: string) {
+  return Math.floor(new Date(value).getTime() / 1000);
+}
+
+function isRegularSession(bar: AlpacaBar) {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/New_York",
+    weekday: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(new Date(bar.t));
+  const value = (type: string) => parts.find((part) => part.type === type)?.value || "";
+  const weekday = value("weekday");
+  const minutes = Number(value("hour")) * 60 + Number(value("minute"));
+  return !["Sat", "Sun"].includes(weekday) && minutes >= 570 && minutes < 960;
+}
+
+function dailyBars(bars: AlpacaBar[]): DailyBar[] {
+  return bars.map((bar) => {
+    const ordered = [bar.o, bar.h, bar.l, bar.c].sort((a, b) => a - b);
     return {
-      t: Math.round(left.t + (right.t - left.t) * mix),
-      close: left.close + (right.close - left.close) * mix,
+      t: toTimestamp(bar.t), open: bar.o, high: bar.h, low: bar.l,
+      median: (ordered[1] + ordered[2]) / 2, close: bar.c,
     };
   });
-}
-
-function dailyBars(result: any): DailyBar[] {
-  const timestamps: number[] = result.timestamp || [];
-  const quote = result.indicators?.quote?.[0] || {};
-  const samples = timestamps.flatMap((t, index) => {
-    const values = [quote.open?.[index], quote.high?.[index], quote.low?.[index], quote.close?.[index]];
-    if (!values.every((value) => typeof value === "number" && Number.isFinite(value))) return [];
-    const [open, high, low, close] = values as number[];
-    return [{ t, open, high, low, close }];
-  });
-  const grouped = new Map<string, typeof samples>();
-  for (const sample of samples) {
-    const day = new Date(sample.t * 1000).toISOString().slice(0, 10);
-    grouped.set(day, [...(grouped.get(day) || []), sample]);
-  }
-  return [...grouped.values()].map((day) => {
-    const open = day[0].open;
-    const high = Math.max(...day.map((sample) => sample.high));
-    const low = Math.min(...day.map((sample) => sample.low));
-    const close = day.at(-1)!.close;
-    const ordered = [open, high, low, close].sort((a, b) => a - b);
-    return { t: day.at(-1)!.t, open, high, low, median: (ordered[1] + ordered[2]) / 2, close };
-  });
-}
-
-function latestDailyBar(result: any): DailyBar | null {
-  const timestamps: number[] = result.timestamp || [];
-  const quote = result.indicators?.quote?.[0] || {};
-  const samples = timestamps.flatMap((t, index) => {
-    const open = quote.open?.[index];
-    const high = quote.high?.[index];
-    const low = quote.low?.[index];
-    const close = quote.close?.[index];
-    return [open, high, low, close].every((value) => typeof value === "number" && Number.isFinite(value))
-      ? [{ t, open, high, low, close }]
-      : [];
-  });
-  if (!samples.length) return null;
-  const open = samples[0].open;
-  const high = Math.max(...samples.map((sample) => sample.high));
-  const low = Math.min(...samples.map((sample) => sample.low));
-  const close = samples.at(-1)!.close;
-  const ordered = [open, high, low, close].sort((a, b) => a - b);
-  return { t: samples.at(-1)!.t, open, high, low, median: (ordered[1] + ordered[2]) / 2, close };
-}
-
-function mergeLatestBar(bars: DailyBar[], latest: DailyBar) {
-  const merged = [...bars];
-  const last = merged.at(-1);
-  const sameDay = last && new Date(last.t * 1000).toISOString().slice(0, 10) === new Date(latest.t * 1000).toISOString().slice(0, 10);
-  if (sameDay) merged[merged.length - 1] = latest;
-  else if (!last || latest.t > last.t) merged.push(latest);
-  return merged;
 }
 
 function movingAverageSeries(bars: DailyBar[]) {
@@ -134,17 +144,18 @@ function addMovingAverages(points: ChartPoint[], series: ReturnType<typeof movin
   });
 }
 
-async function fetchChart(symbol: string, range: string) {
-  const params = new URLSearchParams({ ...yahooParams(range), events: "history" });
-  const response = await fetch(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?${params}`, {
-    headers: { "User-Agent": "Mozilla/5.0" },
-    next: { revalidate: range === "1d" || range === "5d" ? 300 : 3600 },
-  });
-  if (!response.ok) throw new Error("Market data service did not respond.");
-  const payload = await response.json() as any;
-  const result = payload?.chart?.result?.[0];
-  if (!result) throw new Error(payload?.chart?.error?.description || "Symbol not found.");
-  return result;
+function selectRealPoints(points: ChartPoint[], target?: number) {
+  if (!target || points.length <= target) return points;
+  return Array.from({ length: target }, (_, index) =>
+    points[Math.round((index * (points.length - 1)) / (target - 1))]
+  );
+}
+
+function mostRecentSession(points: ChartPoint[]) {
+  const last = points.at(-1);
+  if (!last) return points;
+  const date = new Date(last.t * 1000).toISOString().slice(0, 10);
+  return points.filter((point) => new Date(point.t * 1000).toISOString().slice(0, 10) === date);
 }
 
 export async function GET(request: NextRequest) {
@@ -158,44 +169,21 @@ export async function GET(request: NextRequest) {
   }
 
   try {
-    const resultRequest = fetchChart(symbol, range);
-    const historyRequest = range === "max" ? resultRequest : fetchChart(symbol, "max");
-    const [result, latestResult, historyResult] = await Promise.all([
-      resultRequest,
-      fetchChart(symbol, "1d"),
-      historyRequest,
+    // Alpaca Basic permits consolidated SIP history when the end is at least 15 minutes old.
+    const end = new Date(Date.now() - 16 * 60000);
+    const start = rangeStart(range, end);
+    const historyStart = new Date("2016-01-01T00:00:00.000Z");
+    const [rangeBars, historyBars, asset] = await Promise.all([
+      fetchBars(symbol, timeframeFor(range), start, end),
+      fetchBars(symbol, "1Day", historyStart, end),
+      fetchAsset(symbol),
     ]);
-    const timestamps: number[] = result.timestamp || [];
-    const closes: Array<number | null> = result.indicators?.quote?.[0]?.close || [];
-    const points: ChartPoint[] = timestamps.flatMap((t, index) => {
-      const close = closes[index];
-      return typeof close === "number" && Number.isFinite(close) ? [{ t, close }] : [];
-    });
-    const latestTimestamps: number[] = latestResult.timestamp || [];
-    const latestCloses: Array<number | null> = latestResult.indicators?.quote?.[0]?.close || [];
-    const latestPoints: Array<{ t: number; close: number }> = latestTimestamps.flatMap((t, index) => {
-      const close = latestCloses[index];
-      return typeof close === "number" && Number.isFinite(close) ? [{ t, close }] : [];
-    });
-    if (points.length < 2) throw new Error("Not enough price history is available.");
-    const latestPoint = latestPoints.at(-1);
-    if (!latestPoint) throw new Error("The latest closing price is unavailable.");
-    if (range !== "1d") {
-      const finalPoint = points.at(-1)!;
-      if (finalPoint.t >= latestPoint.t) {
-        finalPoint.close = latestPoint.close;
-      } else {
-        points.push(latestPoint);
-      }
-    }
-    const currentDailyBar = latestDailyBar(latestResult);
-    if (!currentDailyBar) throw new Error("The latest daily prices are unavailable.");
-    const averageBars = mergeLatestBar(dailyBars(historyResult), currentDailyBar);
-    const averageSeries = movingAverageSeries(averageBars);
+    if (!rangeBars.length) throw new Error("No Alpaca market data is available for this symbol and range.");
+    if (!historyBars.length) throw new Error("Daily history is unavailable for the moving averages.");
+
     let chartPoints: ChartPoint[];
     if (range === "10y" || range === "max") {
-      const bars = mergeLatestBar(dailyBars(result), currentDailyBar);
-      chartPoints = bars.flatMap((bar) => [
+      chartPoints = dailyBars(rangeBars).flatMap((bar) => [
         { t: bar.t, close: bar.open },
         { t: bar.t + 1, close: bar.high },
         { t: bar.t + 2, close: bar.low },
@@ -203,21 +191,26 @@ export async function GET(request: NextRequest) {
         { t: bar.t + 4, close: bar.close },
       ]);
     } else {
-      chartPoints = targetPointCounts[range]
-        ? resamplePoints(points, targetPointCounts[range])
-        : points;
+      const realPoints = rangeBars.map((bar) => ({ t: toTimestamp(bar.t), close: bar.c }));
+      chartPoints = range === "1d"
+        ? mostRecentSession(realPoints)
+        : selectRealPoints(realPoints, targetPointCounts[range]);
     }
-    chartPoints = addMovingAverages(chartPoints, averageSeries);
-    const meta = result.meta || {};
+
+    chartPoints = addMovingAverages(chartPoints, movingAverageSeries(dailyBars(historyBars)));
     return NextResponse.json({
-      symbol: meta.symbol || symbol,
-      name: meta.longName || meta.shortName || `${symbol} market price`,
-      currency: meta.currency || "USD",
-      exchange: meta.fullExchangeName || meta.exchangeName || "MARKET",
+      symbol,
+      name: asset?.name || `${symbol} market price`,
+      currency: "USD",
+      exchange: asset?.exchange || "US MARKET",
       points: chartPoints,
-      live: true,
+      live: false,
+      source: "Alpaca SIP · 15-minute delayed",
     });
   } catch (error) {
     return NextResponse.json({ error: error instanceof Error ? error.message : "Unable to load market data." }, { status: 502 });
   }
 }
+
+// Keep the read-only lookup available to clients that submit the same URL as a POST.
+export const POST = GET;
